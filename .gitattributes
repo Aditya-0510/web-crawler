@@ -1,0 +1,9 @@
+# Shell scripts must keep LF endings or they will not run inside Linux images.
+*.sh text eol=lf
+docker-entrypoint.sh text eol=lf
+Dockerfile text eol=lf
+Makefile text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.go text eol=lf
+*.sql text eol=lf

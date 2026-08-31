@@ -1,0 +1,8 @@
+# Test site robots policy. The crawler must honour this file: /private/ is
+# linked from the home page but must never be fetched.
+
+User-agent: *
+Disallow: /private/
+Allow: /
+
+Sitemap: http://test-site/sitemap.xml

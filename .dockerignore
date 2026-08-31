@@ -1,0 +1,13 @@
+# Keep Go service image builds small and reproducible.
+.git
+.github
+bin/
+*.log
+coverage.out
+testout.txt
+
+# The frontend has its own build context (web/Dockerfile).
+web/node_modules/
+web/dist/
+
+deployments/grafana/dashboards/*.png

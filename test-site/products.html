@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Products — Acme Robotics</title>
+  <meta name="description" content="Autonomous warehouse robots and the control plane that coordinates them.">
+</head>
+<body>
+  <h1>Products</h1>
+  <nav>
+    <a href="/">Home</a> |
+    <a href="/about.html">About</a> |
+    <a href="/contact.html">Contact</a>
+  </nav>
+
+  <h2>Robots</h2>
+  <ul>
+    <li><a href="/product-a.html">Acme Picker A1</a> — shelf-to-station picking robot</li>
+    <li><a href="/product-b.html">Acme Hauler B2</a> — heavy pallet transport robot</li>
+  </ul>
+
+  <h2>Control plane</h2>
+  <p>
+    Both robots run on the same distributed control plane: a scheduler that partitions
+    tasks, a fleet of workers that execute them, and a search index that makes every
+    telemetry event queryable within seconds.
+  </p>
+
+  <p>Duplicate link on purpose, to exercise deduplication:
+     <a href="/product-a.html?utm_source=newsletter">Acme Picker A1</a>.</p>
+</body>
+</html>

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>About Acme Robotics</title>
+  <meta name="description" content="How Acme Robotics builds reliable distributed software.">
+</head>
+<body>
+  <h1>About Acme Robotics</h1>
+  <nav>
+    <a href="/">Home</a> |
+    <a href="/products.html">Products</a> |
+    <a href="/contact.html">Contact</a>
+  </nav>
+
+  <h2>Our engineering principles</h2>
+  <p>
+    We were founded in 2016 by a group of distributed systems engineers who were tired of
+    warehouse software that fell over whenever a single server rebooted. Our platform
+    assumes failure is normal: every operation is idempotent, every queue is durable and
+    every worker is replaceable.
+  </p>
+
+  <h2>How the platform works</h2>
+  <p>
+    Work is published to a partitioned log. Consumer groups of stateless workers pull
+    tasks, claim them atomically in a shared cache, and commit their offsets only after the
+    work is durably recorded. Rate limiting protects downstream systems from stampedes.
+  </p>
+
+  <h3>Team</h3>
+  <p>Ninety engineers across three time zones, all reachable from the
+     <a href="/contact.html">contact page</a>.</p>
+
+  <p>See what we ship on the <a href="/products.html">products page</a>.</p>
+</body>
+</html>

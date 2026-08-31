@@ -1,0 +1,100 @@
+@import 'tailwindcss';
+
+/* Theme tokens. Tailwind v4 turns each --color-* entry into utilities such as
+   bg-surface, text-ink-muted and border-line. */
+@theme {
+  --color-surface: #ffffff;
+  --color-surface-muted: #f6f7f9;
+  --color-surface-sunken: #eef0f4;
+  --color-ink: #10131a;
+  --color-ink-muted: #5b6472;
+  --color-line: #e3e6ec;
+  --color-brand: #2d6cdf;
+  --color-brand-dark: #1f4fab;
+  --color-brand-soft: #eaf1fe;
+
+  --color-ok: #16a34a;
+  --color-warn: #d97706;
+  --color-danger: #dc2626;
+  --color-info: #0891b2;
+  --color-idle: #6b7280;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-surface-muted text-ink antialiased;
+    font-family:
+      ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-brand;
+  }
+
+  mark {
+    @apply rounded bg-yellow-200 px-0.5 text-ink;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl border border-line bg-surface shadow-sm;
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink;
+    @apply placeholder:text-ink-muted focus:border-brand focus:ring-2 focus:ring-brand-soft focus:outline-none;
+  }
+
+  .label {
+    @apply mb-1.5 block text-sm font-medium text-ink;
+  }
+
+  .hint {
+    @apply mt-1 text-xs text-ink-muted;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium;
+    @apply bg-brand text-white transition-colors hover:bg-brand-dark;
+    @apply disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium;
+    @apply border border-line bg-surface text-ink transition-colors hover:bg-surface-muted;
+    @apply disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium;
+    @apply bg-danger text-white transition-colors hover:bg-red-700;
+    @apply disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium;
+    @apply text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink;
+    @apply disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  .table-cell {
+    @apply px-4 py-3 align-top text-sm text-ink;
+  }
+
+  .table-head {
+    @apply px-4 py-2.5 text-left text-xs font-semibold tracking-wide text-ink-muted uppercase;
+  }
+}
+
+/* Recharts draws its own focus outline, which clashes with the card border. */
+.recharts-wrapper:focus,
+.recharts-surface:focus {
+  outline: none;
+}

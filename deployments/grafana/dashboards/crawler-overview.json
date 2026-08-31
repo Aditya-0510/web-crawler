@@ -1,0 +1,168 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "graphTooltip": 1,
+  "title": "Distributed Crawler Overview",
+  "uid": "distributed-crawler",
+  "tags": ["crawler", "kafka", "opensearch"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": { "from": "now-30m", "to": "now" },
+  "templating": { "list": [] },
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Active workers",
+      "id": 1,
+      "gridPos": { "h": 5, "w": 4, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] } },
+        "overrides": []
+      },
+      "targets": [ { "expr": "max(active_workers)", "legendFormat": "workers", "refId": "A" } ]
+    },
+    {
+      "type": "stat",
+      "title": "Pages crawled (total)",
+      "id": 2,
+      "gridPos": { "h": 5, "w": 5, "x": 4, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [ { "expr": "sum(pages_crawled_total)", "legendFormat": "crawled", "refId": "A" } ]
+    },
+    {
+      "type": "stat",
+      "title": "Pages indexed (total)",
+      "id": 3,
+      "gridPos": { "h": 5, "w": 5, "x": 9, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [ { "expr": "sum(pages_indexed_total)", "legendFormat": "indexed", "refId": "A" } ]
+    },
+    {
+      "type": "stat",
+      "title": "Dead-lettered URLs",
+      "id": 4,
+      "gridPos": { "h": 5, "w": 5, "x": 14, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 1 } ] } },
+        "overrides": []
+      },
+      "targets": [ { "expr": "sum(crawl_dead_letter_total)", "legendFormat": "dlq", "refId": "A" } ]
+    },
+    {
+      "type": "stat",
+      "title": "Dedup hits",
+      "id": 5,
+      "gridPos": { "h": 5, "w": 5, "x": 19, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [ { "expr": "sum(dedup_hits_total)", "legendFormat": "deduplicated", "refId": "A" } ]
+    },
+
+    {
+      "type": "timeseries",
+      "title": "Crawl throughput (pages/s)",
+      "id": 10,
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "fillOpacity": 12, "lineWidth": 2 } }, "overrides": [] },
+      "targets": [
+        { "expr": "sum(rate(pages_crawled_total[1m]))", "legendFormat": "crawled", "refId": "A" },
+        { "expr": "sum(rate(urls_discovered_total[1m]))", "legendFormat": "discovered", "refId": "B" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Crawl failures (per second, by reason)",
+      "id": 11,
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "fillOpacity": 12, "lineWidth": 2 } }, "overrides": [] },
+      "targets": [
+        { "expr": "sum by (reason) (rate(pages_failed_total[1m]))", "legendFormat": "failed: {{reason}}", "refId": "A" },
+        { "expr": "sum by (reason) (rate(pages_skipped_total[1m]))", "legendFormat": "skipped: {{reason}}", "refId": "B" },
+        { "expr": "sum(rate(crawl_retries_total[1m]))", "legendFormat": "retries", "refId": "C" }
+      ]
+    },
+
+    {
+      "type": "timeseries",
+      "title": "Kafka consumer lag",
+      "id": 20,
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 13 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "fillOpacity": 8, "lineWidth": 2 } }, "overrides": [] },
+      "targets": [
+        { "expr": "sum by (topic, group) (consumer_lag)", "legendFormat": "{{topic}} / {{group}}", "refId": "A" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Kafka message rate",
+      "id": 21,
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 13 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "fillOpacity": 8, "lineWidth": 2 } }, "overrides": [] },
+      "targets": [
+        { "expr": "sum by (topic) (rate(messages_processed_total[1m]))", "legendFormat": "processed {{topic}}", "refId": "A" },
+        { "expr": "sum by (topic) (rate(messages_published_total[1m]))", "legendFormat": "published {{topic}}", "refId": "B" },
+        { "expr": "sum by (topic) (rate(messages_failed_total[1m]))", "legendFormat": "failed {{topic}}", "refId": "C" }
+      ]
+    },
+
+    {
+      "type": "timeseries",
+      "title": "Indexing throughput and latency",
+      "id": 30,
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 21 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "custom": { "fillOpacity": 8, "lineWidth": 2 } }, "overrides": [] },
+      "targets": [
+        { "expr": "sum(rate(pages_indexed_total[1m]))", "legendFormat": "docs/s", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(indexing_latency_seconds_bucket[5m])))", "legendFormat": "p95 bulk latency (s)", "refId": "B" },
+        { "expr": "sum(rate(indexing_errors_total[1m]))", "legendFormat": "errors/s", "refId": "C" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Search latency and rate",
+      "id": 31,
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 21 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "custom": { "fillOpacity": 8, "lineWidth": 2 } }, "overrides": [] },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum by (le) (rate(search_latency_seconds_bucket[5m])))", "legendFormat": "p50 (s)", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(search_latency_seconds_bucket[5m])))", "legendFormat": "p95 (s)", "refId": "B" },
+        { "expr": "sum by (status) (rate(search_requests_total[1m]))", "legendFormat": "requests/s {{status}}", "refId": "C" }
+      ]
+    },
+
+    {
+      "type": "timeseries",
+      "title": "Worker heartbeat age (seconds)",
+      "id": 40,
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 29 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "fillOpacity": 0, "lineWidth": 2 } }, "overrides": [] },
+      "targets": [ { "expr": "worker_heartbeat_age_seconds", "legendFormat": "{{worker_id}}", "refId": "A" } ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Crawl latency and HTTP status mix",
+      "id": 41,
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 29 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "custom": { "fillOpacity": 8, "lineWidth": 2 } }, "overrides": [] },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(crawl_latency_seconds_bucket[5m])))", "legendFormat": "p95 crawl latency (s)", "refId": "A" },
+        { "expr": "sum by (status_class) (rate(http_requests_total[1m]))", "legendFormat": "http {{status_class}}", "refId": "B" },
+        { "expr": "sum by (reason) (rate(http_request_errors_total[1m]))", "legendFormat": "error {{reason}}", "refId": "C" }
+      ]
+    }
+  ]
+}

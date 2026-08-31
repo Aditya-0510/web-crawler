@@ -1,0 +1,22 @@
+# Build artefacts
+/bin/
+coverage.out
+*.exe
+*.test
+*.log
+testout.txt
+
+# Frontend
+web/node_modules/
+web/dist/
+web/.vite/
+web/*.tsbuildinfo
+
+# Local configuration
+.env
+
+# Editor
+.idea/
+.vscode/
+*.swp
+.DS_Store

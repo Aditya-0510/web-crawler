@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Picker A1 — shelf-to-station picking robot</title>
+  <meta name="description" content="The Acme Picker A1 moves inventory from shelf to packing station.">
+</head>
+<body>
+  <h1>Acme Picker A1</h1>
+  <nav><a href="/">Home</a> | <a href="/products.html">Products</a> | <a href="/product-b.html">Acme Hauler B2</a></nav>
+
+  <h2>Overview</h2>
+  <p>
+    The Picker A1 lifts totes weighing up to twelve kilograms and delivers them to a
+    packing station. It navigates using onboard vision and receives routing decisions
+    from the distributed scheduler over a low-latency event stream.
+  </p>
+
+  <h2>Reliability</h2>
+  <p>
+    If the robot loses its connection mid-task, the task is reclaimed by the control
+    plane after a heartbeat timeout and reassigned to another robot. No work is lost.
+  </p>
+
+  <h3>Specifications</h3>
+  <ul>
+    <li>Payload: 12 kg</li>
+    <li>Battery: 9 hours continuous operation</li>
+    <li>Navigation: stereo vision and lidar fusion</li>
+  </ul>
+</body>
+</html>

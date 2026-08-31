@@ -1,0 +1,314 @@
+# Complete local environment: infrastructure + all five Go services.
+#
+#   docker compose up --build
+#   docker compose up --build --scale crawler-worker=5
+#
+# Every service is configured purely through environment variables.
+
+name: distributed-crawler
+
+x-app-env: &app-env
+  APP_ENV: docker
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  KAFKA_BROKERS: kafka:9092
+  POSTGRES_URL: postgres://crawler:crawler@postgres:5432/crawler?sslmode=disable
+  REDIS_URL: redis://redis:6379/0
+  OPENSEARCH_URL: http://opensearch:9200
+  OPENSEARCH_INDEX: web-pages
+  SEARCH_SERVICE_URL: http://search:8080
+  PROMETHEUS_URL: http://prometheus:9090
+  KAFKA_CRAWL_TOPIC: crawl-urls
+  KAFKA_RESULTS_TOPIC: crawl-results
+  KAFKA_INDEX_TOPIC: index-pages
+  KAFKA_DEAD_LETTER_TOPIC: crawl-dead-letter
+  KAFKA_CRAWL_JOBS_TOPIC: crawl-jobs
+  KAFKA_TOPIC_PARTITIONS: ${KAFKA_TOPIC_PARTITIONS:-12}
+  KAFKA_REPLICATION_FACTOR: 1
+  METRICS_ADDR: ":9100"
+
+x-crawler-env: &crawler-env
+  CRAWLER_USER_AGENT: ${CRAWLER_USER_AGENT:-DistributedCrawlerBot/1.0 (+https://github.com/saditya/distributed-crawler)}
+  CRAWLER_REQUEST_TIMEOUT: ${CRAWLER_REQUEST_TIMEOUT:-15s}
+  CRAWLER_MAX_RESPONSE_SIZE: ${CRAWLER_MAX_RESPONSE_SIZE:-2097152}
+  CRAWLER_MAX_DEPTH: ${CRAWLER_MAX_DEPTH:-3}
+  CRAWLER_MAX_PAGES: ${CRAWLER_MAX_PAGES:-500}
+  CRAWLER_MAX_RETRIES: ${CRAWLER_MAX_RETRIES:-3}
+  CRAWLER_RATE_LIMIT: ${CRAWLER_RATE_LIMIT:-5}
+  CRAWLER_RATE_BURST: ${CRAWLER_RATE_BURST:-10}
+  CRAWLER_CONCURRENCY: ${CRAWLER_CONCURRENCY:-4}
+  CRAWLER_RESPECT_ROBOTS: ${CRAWLER_RESPECT_ROBOTS:-true}
+  # The bundled test site lives on the Docker bridge network, which is a
+  # private range. Set this to false to enforce the SSRF policy strictly.
+  CRAWLER_ALLOW_PRIVATE_HOSTS: ${CRAWLER_ALLOW_PRIVATE_HOSTS:-true}
+
+x-service-defaults: &service-defaults
+  restart: unless-stopped
+  networks: [crawler]
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:9100/healthz"]
+    interval: 10s
+    timeout: 3s
+    retries: 10
+    start_period: 30s
+
+services:
+  # ---------------------------------------------------------------- infra ---
+  kafka:
+    image: apache/kafka:3.7.1
+    container_name: crawler-kafka
+    networks: [crawler]
+    ports:
+      - "29092:29092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,PLAINTEXT_HOST://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 12
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: crawler-postgres
+    networks: [crawler]
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: crawler
+      POSTGRES_PASSWORD: crawler
+      POSTGRES_DB: crawler
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crawler -d crawler"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: crawler-redis
+    networks: [crawler]
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  opensearch:
+    image: opensearchproject/opensearch:2.15.0
+    container_name: crawler-opensearch
+    networks: [crawler]
+    ports:
+      - "9200:9200"
+    environment:
+      discovery.type: single-node
+      bootstrap.memory_lock: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+      cluster.name: crawler-cluster
+      node.name: opensearch-node1
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  # A deterministic, offline crawl target so demos and tests never depend on
+  # the public internet.
+  test-site:
+    image: nginx:1.27-alpine
+    container_name: crawler-test-site
+    networks: [crawler]
+    ports:
+      - "8090:80"
+    volumes:
+      - ./test-site:/usr/share/nginx/html:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost/ >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # ------------------------------------------------------------- services ---
+  api:
+    <<: *service-defaults
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args: { SERVICE: api }
+    container_name: crawler-api
+    ports:
+      - "8080:8080"
+      - "9101:9100"
+    environment:
+      <<: [*app-env, *crawler-env]
+      HTTP_ADDR: ":8080"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+
+  scheduler:
+    <<: *service-defaults
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args: { SERVICE: scheduler }
+    container_name: crawler-scheduler
+    ports:
+      - "9102:9100"
+    environment:
+      <<: [*app-env, *crawler-env]
+    depends_on:
+      api: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+
+  # Scale freely: replicas share the "crawler-workers" Kafka consumer group.
+  #   docker compose up --scale crawler-worker=5
+  crawler-worker:
+    <<: *service-defaults
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args: { SERVICE: crawler-worker }
+    environment:
+      <<: [*app-env, *crawler-env]
+    deploy:
+      replicas: 3
+    depends_on:
+      api: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      test-site: { condition: service_healthy }
+
+  indexer:
+    <<: *service-defaults
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args: { SERVICE: indexer }
+    container_name: crawler-indexer
+    ports:
+      - "9103:9100"
+    environment:
+      <<: [*app-env, *crawler-env]
+    depends_on:
+      api: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      opensearch: { condition: service_healthy }
+
+  search:
+    <<: *service-defaults
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args: { SERVICE: search }
+    container_name: crawler-search
+    ports:
+      - "8082:8080"
+      - "9104:9100"
+    environment:
+      <<: [*app-env, *crawler-env]
+      HTTP_ADDR: ":8080"
+    depends_on:
+      opensearch: { condition: service_healthy }
+
+  # -------------------------------------------------------------- web ui ---
+  # React + Vite bundle served by nginx, which also reverse-proxies /api to the
+  # Go API so the browser only ever talks to one origin.
+  ui:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: crawler-ui
+    networks: [crawler]
+    ports:
+      - "3001:80"
+    environment:
+      # Empty means "same origin": nginx proxies /api to the api service.
+      API_BASE_URL: ${UI_API_BASE_URL:-}
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+  # -------------------------------------------------------- observability ---
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: crawler-prometheus
+    networks: [crawler]
+    ports:
+      - "9090:9090"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=24h
+      - --web.enable-lifecycle
+    volumes:
+      - ./deployments/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: crawler-grafana
+    networks: [crawler]
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./deployments/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deployments/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+networks:
+  crawler:
+    driver: bridge
+
+volumes:
+  kafka-data:
+  postgres-data:
+  redis-data:
+  opensearch-data:
+  prometheus-data:
+  grafana-data:

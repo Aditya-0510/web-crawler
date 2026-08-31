@@ -1,0 +1,549 @@
+openapi: 3.0.3
+info:
+  title: Distributed Web Crawler & Search Engine API
+  version: 1.1.0
+  description: |
+    REST API for submitting crawl jobs, inspecting their progress, monitoring
+    the worker fleet and searching the pages that have been crawled and indexed.
+
+    This is the only backend the web UI talks to.
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:8080
+    description: Local Docker Compose stack
+
+tags:
+  - name: crawls
+  - name: search
+  - name: jobs
+  - name: ops
+
+paths:
+  /api/v1/crawls:
+    post:
+      summary: Submit a new crawl
+      operationId: createCrawl
+      tags: [crawls]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCrawlRequest'
+            examples:
+              simple:
+                value:
+                  seed_urls: ["https://example.com"]
+                  max_depth: 2
+                  max_pages: 100
+      responses:
+        '202':
+          description: Crawl accepted and queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateCrawlResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    get:
+      summary: List crawls, newest first
+      operationId: listCrawls
+      tags: [crawls]
+      parameters:
+        - { name: limit,  in: query, schema: { type: integer, default: 20, minimum: 1, maximum: 100 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0, minimum: 0 } }
+      responses:
+        '200':
+          description: A page of crawls
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  crawls: { type: array, items: { $ref: '#/components/schemas/Crawl' } }
+                  limit:  { type: integer }
+                  offset: { type: integer }
+
+  /api/v1/crawls/{id}:
+    get:
+      summary: Get crawl status and live progress counters
+      operationId: getCrawl
+      tags: [crawls]
+      parameters:
+        - $ref: '#/components/parameters/CrawlID'
+      responses:
+        '200':
+          description: Crawl status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CrawlStatus'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/crawls/{id}/pages:
+    get:
+      summary: List pages crawled by a crawl
+      operationId: listCrawlPages
+      tags: [crawls]
+      parameters:
+        - $ref: '#/components/parameters/CrawlID'
+        - { name: limit,  in: query, schema: { type: integer, default: 50, minimum: 1, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0, minimum: 0 } }
+      responses:
+        '200':
+          description: A page of crawled pages
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  crawl_id: { type: string, format: uuid }
+                  pages:    { type: array, items: { $ref: '#/components/schemas/Page' } }
+                  limit:    { type: integer }
+                  offset:   { type: integer }
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/crawls/{id}/cancel:
+    post:
+      summary: Cancel a queued or running crawl
+      operationId: cancelCrawl
+      tags: [crawls]
+      parameters:
+        - $ref: '#/components/parameters/CrawlID'
+      responses:
+        '202':
+          description: Cancellation accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  crawl_id: { type: string, format: uuid }
+                  status:   { type: string, example: cancelling }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Crawl already reached a terminal state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/v1/jobs:
+    get:
+      summary: List crawl jobs (URLs) with their processing state
+      operationId: listJobs
+      tags: [jobs]
+      parameters:
+        - name: state
+          in: query
+          description: Repeatable, or comma separated.
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [pending, retrying, processing, completed, failed, dead_letter, skipped]
+        - { name: crawl_id, in: query, schema: { type: string, format: uuid } }
+        - { name: domain,   in: query, schema: { type: string } }
+        - { name: q,        in: query, schema: { type: string }, description: Substring match on the URL }
+        - { name: limit,    in: query, schema: { type: integer, default: 50, minimum: 1, maximum: 200 } }
+        - { name: offset,   in: query, schema: { type: integer, default: 0, minimum: 0 } }
+      responses:
+        '200':
+          description: Jobs plus per-state totals
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jobs:   { type: array, items: { $ref: '#/components/schemas/Job' } }
+                  counts: { $ref: '#/components/schemas/JobCounts' }
+                  total:  { type: integer }
+                  limit:  { type: integer }
+                  offset: { type: integer }
+
+  /api/v1/search:
+    get:
+      summary: Full-text search over indexed pages
+      operationId: search
+      tags: [search]
+      parameters:
+        - { name: q,         in: query, required: true, schema: { type: string, maxLength: 512 }, example: distributed systems }
+        - { name: page,      in: query, schema: { type: integer, default: 1, minimum: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, default: 10, minimum: 1, maximum: 50 } }
+        - { name: domain,    in: query, schema: { type: string }, description: Restrict results to one domain }
+        - { name: crawl_id,  in: query, schema: { type: string, format: uuid }, description: Restrict results to one crawl }
+      responses:
+        '200':
+          description: Ranked results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+        '502':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/v1/workers:
+    get:
+      summary: List crawler workers and their heartbeats
+      operationId: listWorkers
+      tags: [ops]
+      responses:
+        '200':
+          description: Known workers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workers: { type: array, items: { $ref: '#/components/schemas/Worker' } }
+                  alive:   { type: integer }
+                  total:   { type: integer }
+
+  /api/v1/stats:
+    get:
+      summary: System-wide counters derived from PostgreSQL
+      operationId: getStats
+      tags: [ops]
+      responses:
+        '200':
+          description: Aggregate statistics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stats'
+
+  /api/v1/domains:
+    get:
+      summary: Busiest crawled domains
+      operationId: listDomains
+      tags: [ops]
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 10, minimum: 1, maximum: 100 } }
+      responses:
+        '200':
+          description: Per-domain roll-up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  domains:
+                    type: array
+                    items: { $ref: '#/components/schemas/DomainStat' }
+
+  /api/v1/metrics/instant:
+    get:
+      summary: Current value of an allow-listed Prometheus query
+      operationId: getInstantMetric
+      tags: [ops]
+      parameters:
+        - $ref: '#/components/parameters/MetricName'
+      responses:
+        '200':
+          description: One sample per series
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MetricResult' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/v1/metrics/range:
+    get:
+      summary: Time series for an allow-listed Prometheus query
+      operationId: getRangeMetric
+      tags: [ops]
+      parameters:
+        - $ref: '#/components/parameters/MetricName'
+        - { name: minutes, in: query, schema: { type: integer, default: 30, minimum: 1, maximum: 1440 } }
+        - { name: step,    in: query, schema: { type: integer, default: 15, minimum: 5, maximum: 3600 }, description: Step in seconds }
+      responses:
+        '200':
+          description: Series with points
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MetricResult' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/v1/health:
+    get:
+      summary: Dependency health check
+      operationId: health
+      tags: [ops]
+      responses:
+        '200':
+          description: All dependencies reachable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+        '503':
+          description: At least one dependency is unreachable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+
+components:
+  parameters:
+    CrawlID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    MetricName:
+      name: name
+      in: query
+      required: true
+      description: Allow-listed metric key. Arbitrary PromQL is not accepted.
+      schema:
+        type: string
+        enum:
+          - crawl_throughput
+          - discovery_throughput
+          - index_throughput
+          - crawl_failures
+          - crawl_retries
+          - http_status_distribution
+          - consumer_lag
+          - consumer_lag_total
+          - search_latency
+          - search_latency_p95
+          - crawl_latency_p95
+          - indexing_latency_p95
+          - error_rate
+          - search_requests
+          - active_workers
+          - dedup_hits
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unavailable:
+      description: A downstream dependency is unavailable
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:   { type: string }
+        details: { type: string }
+
+    CreateCrawlRequest:
+      type: object
+      required: [seed_urls]
+      properties:
+        seed_urls:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items: { type: string, format: uri }
+        max_depth:       { type: integer, minimum: 0, maximum: 10, default: 3 }
+        max_pages:       { type: integer, minimum: 1, maximum: 100000, default: 500 }
+        allowed_domains:
+          type: array
+          maxItems: 20
+          items: { type: string }
+          description: When set, only these domains (and their subdomains) are crawled.
+
+    CreateCrawlResponse:
+      type: object
+      properties:
+        crawl_id:  { type: string, format: uuid }
+        status:    { type: string, enum: [queued] }
+        seed_urls: { type: array, items: { type: string } }
+        max_depth: { type: integer }
+        max_pages: { type: integer }
+
+    Crawl:
+      type: object
+      properties:
+        id:               { type: string, format: uuid }
+        status:           { type: string, enum: [queued, running, completed, failed, cancelled] }
+        seed_urls:        { type: array, items: { type: string } }
+        allowed_domains:  { type: array, items: { type: string } }
+        max_depth:        { type: integer }
+        max_pages:        { type: integer }
+        pages_discovered: { type: integer }
+        pages_crawled:    { type: integer }
+        pages_failed:     { type: integer }
+        pages_indexed:    { type: integer }
+        error:            { type: string }
+        created_at:       { type: string, format: date-time }
+        started_at:       { type: string, format: date-time, nullable: true }
+        completed_at:     { type: string, format: date-time, nullable: true }
+        updated_at:       { type: string, format: date-time }
+
+    CrawlStatus:
+      allOf:
+        - $ref: '#/components/schemas/Crawl'
+        - type: object
+          properties:
+            pages_pending:     { type: integer }
+            pages_crawling:    { type: integer }
+            pages_skipped:     { type: integer }
+            pages_dead_letter: { type: integer }
+            active_workers:    { type: integer }
+
+    Page:
+      type: object
+      properties:
+        id:           { type: integer, format: int64 }
+        url_id:       { type: integer, format: int64 }
+        crawl_id:     { type: string, format: uuid }
+        url:          { type: string }
+        domain:       { type: string }
+        title:        { type: string }
+        description:  { type: string }
+        headings:     { type: array, items: { type: string } }
+        word_count:   { type: integer }
+        http_status:  { type: integer }
+        content_type: { type: string }
+        content_hash: { type: string }
+        crawled_at:   { type: string, format: date-time }
+        indexed_at:   { type: string, format: date-time, nullable: true }
+
+    Job:
+      type: object
+      properties:
+        id:            { type: integer, format: int64 }
+        crawl_id:      { type: string, format: uuid }
+        url:           { type: string }
+        domain:        { type: string }
+        parent_url:    { type: string }
+        state:         { type: string, enum: [pending, retrying, processing, completed, failed, dead_letter, skipped] }
+        url_status:    { type: string }
+        depth:         { type: integer }
+        attempts:      { type: integer }
+        http_status:   { type: integer }
+        content_type:  { type: string }
+        worker_id:     { type: string }
+        error:         { type: string }
+        discovered_at: { type: string, format: date-time }
+        updated_at:    { type: string, format: date-time }
+        crawled_at:    { type: string, format: date-time, nullable: true }
+
+    JobCounts:
+      type: object
+      properties:
+        pending:     { type: integer }
+        retrying:    { type: integer }
+        processing:  { type: integer }
+        completed:   { type: integer }
+        failed:      { type: integer }
+        dead_letter: { type: integer }
+        skipped:     { type: integer }
+
+    SearchResponse:
+      type: object
+      properties:
+        query:     { type: string }
+        total:     { type: integer, format: int64 }
+        page:      { type: integer }
+        page_size: { type: integer }
+        took_ms:   { type: integer, format: int64 }
+        results:
+          type: array
+          items: { $ref: '#/components/schemas/SearchResult' }
+
+    SearchResult:
+      type: object
+      properties:
+        url:        { type: string }
+        title:      { type: string }
+        domain:     { type: string }
+        snippet:    { type: string, description: May contain <mark> tags around matched terms. }
+        score:      { type: number, format: double }
+        crawl_id:   { type: string }
+        crawled_at: { type: string, format: date-time }
+
+    Worker:
+      type: object
+      properties:
+        worker_id:      { type: string }
+        status:         { type: string, enum: [alive, stale, stopped] }
+        hostname:       { type: string }
+        current_job:    { type: string }
+        processed_jobs: { type: integer, format: int64 }
+        failed_jobs:    { type: integer, format: int64 }
+        started_at:     { type: string, format: date-time }
+        last_heartbeat: { type: string, format: date-time }
+
+    Stats:
+      type: object
+      properties:
+        total_crawls:      { type: integer }
+        queued_crawls:     { type: integer }
+        running_crawls:    { type: integer }
+        completed_crawls:  { type: integer }
+        failed_crawls:     { type: integer }
+        cancelled_crawls:  { type: integer }
+        pages_discovered:  { type: integer }
+        pages_pending:     { type: integer }
+        pages_crawling:    { type: integer }
+        pages_crawled:     { type: integer }
+        pages_failed:      { type: integer }
+        pages_skipped:     { type: integer }
+        pages_dead_letter: { type: integer }
+        pages_indexed:     { type: integer }
+        workers_total:     { type: integer }
+        workers_alive:     { type: integer }
+        workers_stale:     { type: integer }
+        domains_crawled:   { type: integer }
+
+    DomainStat:
+      type: object
+      properties:
+        domain:  { type: string }
+        crawled: { type: integer }
+        failed:  { type: integer }
+        total:   { type: integer }
+
+    MetricResult:
+      type: object
+      properties:
+        metric: { type: string }
+        unit:   { type: string, enum: [rate, count, seconds, ratio, messages] }
+        series:
+          type: array
+          items:
+            type: object
+            properties:
+              name:   { type: string }
+              labels: { type: object, additionalProperties: { type: string } }
+              value:  { type: number, description: Present for instant queries. }
+              points:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    t: { type: integer, format: int64, description: Unix milliseconds }
+                    v: { type: number }
+
+    Health:
+      type: object
+      properties:
+        status:  { type: string, enum: [ok, degraded] }
+        service: { type: string }
+        checks:
+          type: object
+          additionalProperties: { type: string }
+        time:    { type: string, format: date-time }

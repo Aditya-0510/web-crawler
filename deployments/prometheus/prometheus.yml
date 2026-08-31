@@ -1,0 +1,45 @@
+global:
+  scrape_interval: 10s
+  evaluation_interval: 15s
+  external_labels:
+    stack: distributed-crawler
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: api
+    static_configs:
+      - targets: ["api:9100"]
+        labels: { service: api }
+
+  - job_name: scheduler
+    static_configs:
+      - targets: ["scheduler:9100"]
+        labels: { service: scheduler }
+
+  - job_name: indexer
+    static_configs:
+      - targets: ["indexer:9100"]
+        labels: { service: indexer }
+
+  - job_name: search
+    static_configs:
+      - targets: ["search:9100"]
+        labels: { service: search }
+
+  # Crawler workers are scaled with `--scale`, so their addresses are not known
+  # up front. Docker's embedded DNS returns one A record per replica, which
+  # lets Prometheus discover every worker automatically.
+  - job_name: crawler-workers
+    dns_sd_configs:
+      - names: ["crawler-worker"]
+        type: A
+        port: 9100
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: crawler-worker
