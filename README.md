@@ -10,14 +10,26 @@ Redis provides atomic cross-worker deduplication and a shared per-domain rate
 limit, PostgreSQL is the durable source of truth, and OpenSearch does the
 ranking. Every service is stateless and can be scaled independently.
 
+## Quick start
+
+Requires Docker with Compose v2 and about 4 GB of free RAM.
+
+```bash
+git clone <this-repo> && cd distributed-crawler
+docker compose up --build
 ```
-docker compose up --build --scale crawler-worker=5
-```
+
+Once `curl -s http://localhost:8080/api/v1/health` reports `"status": "ok"`
+(roughly 60–90 seconds), open **<http://localhost:3001>**, submit
+`http://test-site/` as a seed URL, and search the results.
+
+Full walkthrough: [Running locally](#running-locally).
 
 ---
 
 ## Table of contents
 
+- [Quick start](#quick-start)
 - [Architecture](#architecture)
 - [Data flow](#data-flow)
 - [Tech stack and why](#tech-stack-and-why)
@@ -26,6 +38,8 @@ docker compose up --build --scale crawler-worker=5
 - [Kafka topics](#kafka-topics)
 - [Database schema](#database-schema)
 - [Running locally](#running-locally)
+  - [Prerequisites](#prerequisites)
+  - [Troubleshooting](#troubleshooting)
 - [Scaling workers](#scaling-workers)
 - [API examples](#api-examples)
 - [Search examples](#search-examples)
@@ -371,18 +385,72 @@ API at start-up under an advisory lock.
 
 ## Running locally
 
-Requirements: Docker with Compose v2. Roughly 4 GB of free RAM (OpenSearch is
-the hungry one).
+### Prerequisites
+
+| Tool | Version | Needed for |
+|---|---|---|
+| Docker Engine + Compose v2 | 24+ / `docker compose` | Running the whole stack. This is the only hard requirement. |
+| Go | 1.24+ | Running unit/integration/E2E tests or building binaries outside Docker |
+| Node.js + npm | 22+ | Developing the UI outside Docker |
+| `curl` and `jq` | any | The example commands below (optional) |
+
+Resources: about **4 GB of free RAM** and 5 GB of disk. OpenSearch is the hungry
+one; if Docker Desktop is capped at 2 GB the OpenSearch container will be killed
+on start-up.
+
+Ports used on the host: `3000`, `3001`, `5432`, `6379`, `8080`, `8082`, `8090`,
+`9090`, `9200`, `29092`. Make sure none of them are already taken.
+
+---
+
+### Step 1 — Get the code
 
 ```bash
-git clone <this-repo> && cd distributed-crawler
-cp .env.example .env          # optional; defaults work as-is
+git clone <this-repo>
+cd distributed-crawler
+```
 
+### Step 2 — (Optional) create a .env file
+
+Every default in `.env.example` already works with Docker Compose, so this step
+is only needed if you want to change something.
+
+```bash
+cp .env.example .env
+```
+
+```powershell
+# Windows PowerShell
+Copy-Item .env.example .env
+```
+
+### Step 3 — Start everything
+
+```bash
 docker compose up --build
 ```
 
-Wait for the health checks to go green (about 60–90 seconds on a cold start,
-mostly OpenSearch):
+This builds six images (five Go services + the UI) and starts them alongside
+Kafka, PostgreSQL, Redis, OpenSearch, Prometheus, Grafana and the bundled test
+site. Add `-d` to run detached.
+
+To start with more crawler workers straight away:
+
+```bash
+docker compose up --build --scale crawler-worker=5
+```
+
+**First run takes a few minutes** (Go module downloads, npm install, OpenSearch
+bootstrap). Subsequent starts take about 60–90 seconds.
+
+### Step 4 — Wait until the stack is healthy
+
+```bash
+docker compose ps
+```
+
+Wait until `api`, `scheduler`, `crawler-worker`, `indexer`, `search` and `ui` all
+report `healthy`/`running`. Then confirm the API agrees:
 
 ```bash
 curl -s http://localhost:8080/api/v1/health | jq
@@ -396,10 +464,18 @@ curl -s http://localhost:8080/api/v1/health | jq
     "postgres": "ok",
     "redis": "ok",
     "kafka": "ok",
-    "search_service": "ok"
+    "search_service": "ok",
+    "prometheus": "ok"
   }
 }
 ```
+
+`"status": "ok"` means you are ready. If it says `degraded`, the failing
+dependency is named in `checks` — see [Troubleshooting](#troubleshooting).
+
+### Step 5 — Open the UI
+
+<http://localhost:3001>
 
 | Service | URL |
 |---|---|
@@ -407,20 +483,140 @@ curl -s http://localhost:8080/api/v1/health | jq
 | REST API | http://localhost:8080/api/v1 |
 | OpenAPI spec | http://localhost:8080/openapi.yaml |
 | Search service | http://localhost:8082/api/v1/search |
-| Test site | http://localhost:8090 |
+| Test site (crawl target) | http://localhost:8090 |
 | Prometheus | http://localhost:9090 |
 | Grafana | http://localhost:3000 (anonymous viewer, admin/admin) |
 | OpenSearch | http://localhost:9200 |
 
-Handy Make targets:
+### Step 6 — Run your first crawl
+
+**From the UI:** go to **New crawl**, enter `http://test-site/` as the seed URL,
+set depth `2` and max pages `25`, then submit. You are redirected to the crawl
+details page, which polls until the crawl completes.
+
+> Use `http://test-site/` (the container hostname), not `http://localhost:8090`.
+> The *workers* do the fetching, and inside the Docker network the site is
+> reachable as `test-site`.
+
+**From the command line:**
 
 ```bash
-make docker-up WORKERS=5   # start everything with 5 crawler workers
+curl -X POST http://localhost:8080/api/v1/crawls \
+  -H 'Content-Type: application/json' \
+  -d '{"seed_urls":["http://test-site/"],"max_depth":2,"max_pages":25}'
+```
+
+```powershell
+# Windows PowerShell
+curl.exe -X POST http://localhost:8080/api/v1/crawls `
+  -H "Content-Type: application/json" `
+  -d '{\"seed_urls\":[\"http://test-site/\"],\"max_depth\":2,\"max_pages\":25}'
+```
+
+Watch it progress (substitute the `crawl_id` from the response):
+
+```bash
+curl -s http://localhost:8080/api/v1/crawls/<crawl_id> | jq
+```
+
+### Step 7 — Search what was crawled
+
+Indexing is asynchronous, so give it a few seconds after the crawl completes.
+
+```bash
+curl -s 'http://localhost:8080/api/v1/search?q=distributed+systems' | jq
+```
+
+Or use the **Search** page in the UI.
+
+### Step 8 — Stop the stack
+
+```bash
+docker compose stop          # stop containers, keep data
+docker compose down          # stop and remove containers, keep volumes
+docker compose down -v       # stop and delete all data (fresh start next time)
+```
+
+---
+
+### Shortcut: the Makefile
+
+If you have `make`, every step above has a target:
+
+```bash
+make docker-up WORKERS=5   # build and start detached with 5 crawler workers
+make health                # check the API health endpoint
 make demo                  # crawl the bundled test site, then search it
-make logs-workers          # follow worker logs
-make health
+make logs                  # follow logs from all services
+make logs-workers          # follow crawler worker logs only
+make ps                    # container status
+make scale WORKERS=8       # change the worker count on a running stack
 make docker-down           # stop and delete volumes
 ```
+
+Run `make help` for the full list.
+
+---
+
+### Running services outside Docker (development)
+
+Useful when iterating on one service. Start the infrastructure in Docker and run
+the Go service on the host:
+
+```bash
+# 1. Infrastructure only
+docker compose up -d kafka postgres redis opensearch prometheus test-site
+
+# 2. Point the service at the host-exposed ports and run it
+export KAFKA_BROKERS=localhost:29092
+export POSTGRES_URL="postgres://crawler:crawler@localhost:5432/crawler?sslmode=disable"
+export REDIS_URL=redis://localhost:6379/0
+export OPENSEARCH_URL=http://localhost:9200
+export PROMETHEUS_URL=http://localhost:9090
+export CRAWLER_ALLOW_PRIVATE_HOSTS=true
+
+go run ./cmd/api          # then ./cmd/scheduler, ./cmd/crawler-worker, ...
+```
+
+```powershell
+# Windows PowerShell equivalents
+$env:KAFKA_BROKERS = "localhost:29092"
+$env:POSTGRES_URL  = "postgres://crawler:crawler@localhost:5432/crawler?sslmode=disable"
+$env:REDIS_URL     = "redis://localhost:6379/0"
+$env:OPENSEARCH_URL = "http://localhost:9200"
+$env:PROMETHEUS_URL = "http://localhost:9090"
+$env:CRAWLER_ALLOW_PRIVATE_HOSTS = "true"
+
+go run ./cmd/api
+```
+
+Note the broker port is `29092` from the host and `9092` from inside the Docker
+network — Kafka advertises a separate listener for each.
+
+For the UI:
+
+```bash
+cd web
+npm install
+npm run dev     # http://localhost:5173, proxies /api to localhost:8080
+```
+
+---
+
+### Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `health` reports `"opensearch"` or the search service as failing | OpenSearch was killed for lack of memory. Give Docker at least 4 GB, or lower `OPENSEARCH_JAVA_OPTS` in `docker-compose.yml`. |
+| Services restart in a loop at start-up | They are waiting for Kafka or PostgreSQL. Check with `docker compose logs kafka postgres`. They retry automatically; give it a minute. |
+| `port is already allocated` | Another process owns one of the ports listed above. Stop it, or change the host port in `docker-compose.yml`. |
+| Crawl stays `queued` | The scheduler is not running or cannot reach Kafka: `docker compose logs scheduler`. |
+| Crawl completes with 0 pages crawled | The seed URL is not reachable from inside the network. Use `http://test-site/`, not `localhost`. |
+| Pages crawled but search returns nothing | Indexing is asynchronous; wait a few seconds. If it persists, check `docker compose logs indexer`. |
+| Dashboard charts show "Metrics unavailable" | Prometheus is down or still starting. Counters keep working because they come from PostgreSQL. |
+| Crawling a public site is refused | `CRAWLER_ALLOW_PRIVATE_HOSTS` only affects private ranges. Check `docker compose logs crawler-worker` for a robots.txt or rate-limit message. |
+| Everything is in a strange state | `docker compose down -v && docker compose up --build` for a clean slate. |
+
 
 ---
 
@@ -643,6 +839,30 @@ make test-all
 make cover
 ```
 
+Without `make`, the equivalent commands are:
+
+```bash
+# Unit tests: no infrastructure required
+go test -race -count=1 ./...
+
+# Integration and end-to-end tests: start the stack first
+docker compose up --build -d
+go test -race -count=1 -tags=integration -timeout 10m ./tests/integration/...
+go test -count=1 -tags=e2e -timeout 15m -v ./tests/e2e/...
+
+# Frontend
+cd web && npm install && npm run build
+```
+
+> On Windows, `-race` needs a C toolchain (for example MinGW-w64). Without one,
+> drop the flag: `go test -count=1 ./...`.
+
+The integration and E2E tests read their endpoints from the environment and
+default to the ports Compose publishes (`localhost:29092` for Kafka,
+`localhost:5432`, `localhost:6379`, `localhost:9200`, `localhost:8080`). Set
+`API_URL` or `TEST_SITE_URL` to point the E2E test somewhere else. Any component
+that is unreachable causes its tests to skip rather than fail.
+
 **Unit tests** (`-race`, no external dependencies): URL normalization and
 idempotency, URL validation and SSRF host rules, domain allow-lists,
 deduplication key derivation, robots.txt parsing/caching/user-agent groups,
@@ -666,8 +886,11 @@ search and assert ranked results with scores and highlights. It also covers
 input validation, cancellation, worker registration and metrics exposure. The
 crawl target is local, so the test never touches the public internet.
 
+Full sequence from a clean checkout:
+
 ```bash
-make docker-up
+make docker-up          # or: docker compose up --build -d
+make health             # wait until this reports "status": "ok"
 make test-integration
 make test-e2e
 ```
