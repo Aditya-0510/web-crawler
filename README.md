@@ -1,6 +1,6 @@
 # Distributed Web Crawler & Search Engine
 
-A production-style MVP that crawls the web with a horizontally scalable fleet of
+A production-style application that crawls the web with a horizontally scalable fleet of
 workers, indexes what it finds, and serves ranked full-text search over the
 result.
 
@@ -12,10 +12,8 @@ ranking. Every service is stateless and can be scaled independently.
 
 ## Quick start
 
-Requires Docker with Compose v2 and about 4 GB of free RAM.
-
 ```bash
-git clone <this-repo> && cd distributed-crawler
+git clone https://github.com/Aditya-0510/web-crawler.git && cd web-crawler
 docker compose up --build
 ```
 
@@ -245,28 +243,6 @@ If Prometheus is unavailable the charts show an error state and the rest of the
 dashboard keeps working, because every number that matters is derived from
 PostgreSQL.
 
-### Frontend layout
-
-```
-web/
-├── src/
-│   ├── api/          typed client, endpoint functions, query keys
-│   ├── components/   MetricCard, StatusBadge, DataTable, ProgressBar,
-│   │                 Pagination, ConfirmDialog, states, charts/
-│   ├── hooks/        TanStack Query hooks (crawls, jobs, workers, search, metrics)
-│   ├── layouts/      app shell, sidebar, top status bar
-│   ├── pages/        dashboard, crawls, crawl details, new crawl, workers, jobs, search
-│   ├── types/        TypeScript mirrors of the Go API models
-│   └── utils/        formatting, class names, HTML sanitisation
-├── public/config.js  runtime configuration, rewritten at container start-up
-├── nginx.conf        static hosting plus the /api reverse proxy
-└── Dockerfile        node build stage -> nginx runtime stage
-```
-
-Components never call `fetch` directly. Every request goes through
-`src/api/client.ts`, is wrapped in an endpoint function, and is consumed through
-a TanStack Query hook that handles caching, loading and error states, polling
-and invalidation.
 
 ### Configuring the API base URL
 
@@ -407,7 +383,7 @@ Ports used on the host: `3000`, `3001`, `5432`, `6379`, `8080`, `8082`, `8090`,
 
 ```bash
 git clone <this-repo>
-cd distributed-crawler
+cd web-crawler
 ```
 
 ### Step 2 — (Optional) create a .env file
