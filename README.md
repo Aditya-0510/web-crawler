@@ -1029,7 +1029,7 @@ This is an MVP. It deliberately does not attempt:
   inspection.
 - **The search UI is intentionally minimal** — the effort went into the backend.
 - **The UI has no authentication and no dark mode**, and its dashboard charts
-  depend on Prometheus being reachable.
+  depend on Prometheus being reachable
 
 ---
 
