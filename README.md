@@ -1027,7 +1027,7 @@ This is an MVP. It deliberately does not attempt:
   OpenTelemetry span propagation.
 - **Dead-letter messages are not automatically reprocessed**; the topic is for
   inspection.
-- **The search UI is intentionally minimal** — the effort went into the backend.
+- **The search UI is intentionally minimal** — the effort went into the backend
 - **The UI has no authentication and no dark mode**, and its dashboard charts
   depend on Prometheus being reachable
 
