@@ -1082,4 +1082,4 @@ This is an MVP. It deliberately does not attempt:
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE)
