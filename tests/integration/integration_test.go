@@ -214,7 +214,9 @@ func TestPostgresReclaimsAbandonedJobs(t *testing.T) {
 	require.NoError(t, err)
 
 	// Simulate a worker that claimed the job and then died.
-	require.NoError(t, db.MarkURLCrawling(ctx, urlID))
+	claimed, err := db.ClaimURLForCrawl(ctx, urlID, "dead-worker")
+	require.NoError(t, err)
+	require.True(t, claimed)
 	time.Sleep(1100 * time.Millisecond)
 
 	reclaimed, err := db.ReclaimStaleURLs(ctx, time.Second, 10)
@@ -229,6 +231,113 @@ func TestPostgresReclaimsAbandonedJobs(t *testing.T) {
 		}
 	}
 	assert.True(t, found, "an abandoned job must become available again")
+}
+
+func TestPostgresClaimRejectsDuplicateDelivery(t *testing.T) {
+	cfg := testConfig(t)
+	db := newStore(t, cfg)
+	ctx := context.Background()
+
+	crawl := seedCrawl(t, db, 100)
+	urlID, _, err := db.UpsertURL(ctx, &models.URL{
+		CrawlID: crawl.ID, URL: "https://example.com/dup", NormalizedURL: "https://example.com/dup",
+		Domain: "example.com", Status: models.URLPending,
+	})
+	require.NoError(t, err)
+
+	claimed, err := db.ClaimURLForCrawl(ctx, urlID, "worker-a")
+	require.NoError(t, err)
+	assert.True(t, claimed, "the first delivery claims a pending url")
+
+	claimed, err = db.ClaimURLForCrawl(ctx, urlID, "worker-b")
+	require.NoError(t, err)
+	assert.False(t, claimed, "a duplicate delivery to another worker must be dropped")
+
+	claimed, err = db.ClaimURLForCrawl(ctx, urlID, "worker-a")
+	require.NoError(t, err)
+	assert.True(t, claimed, "a handler retry on the owning worker may continue")
+
+	require.NoError(t, db.MarkURLCrawled(ctx, urlID, 200, "text/html"))
+	claimed, err = db.ClaimURLForCrawl(ctx, urlID, "worker-a")
+	require.NoError(t, err)
+	assert.False(t, claimed, "a finished url is never crawled again")
+}
+
+func TestPostgresCompletionSeesActiveURLs(t *testing.T) {
+	cfg := testConfig(t)
+	db := newStore(t, cfg)
+	ctx := context.Background()
+
+	crawl := seedCrawl(t, db, 100)
+	active, err := db.HasActiveURLs(ctx, crawl.ID)
+	require.NoError(t, err)
+	assert.False(t, active)
+
+	urlID, _, err := db.UpsertURL(ctx, &models.URL{
+		CrawlID: crawl.ID, URL: "https://example.com/a", NormalizedURL: "https://example.com/a",
+		Domain: "example.com", Status: models.URLPending,
+	})
+	require.NoError(t, err)
+	active, err = db.HasActiveURLs(ctx, crawl.ID)
+	require.NoError(t, err)
+	assert.True(t, active, "a pending url keeps the crawl open")
+
+	require.NoError(t, db.MarkURLSkippedByKey(ctx, crawl.ID, "https://example.com/a", "beyond max depth"))
+	active, err = db.HasActiveURLs(ctx, crawl.ID)
+	require.NoError(t, err)
+	assert.False(t, active, "a skipped url no longer holds the crawl open")
+
+	// Skipping by key must never overwrite a real outcome.
+	require.NoError(t, db.MarkURLCrawled(ctx, urlID, 200, "text/html"))
+	require.NoError(t, db.MarkURLSkippedByKey(ctx, crawl.ID, "https://example.com/a", "late duplicate"))
+	counts, err := db.CountURLsByStatus(ctx, crawl.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, counts[models.URLCrawled])
+}
+
+// A Kafka message can be lost after its row was written as 'pending' (for
+// example when a consumer gives up during an outage). Without recovery the
+// crawl would stay 'running' forever.
+func TestPostgresReclaimsOrphanedPendingURLsOfStalledCrawl(t *testing.T) {
+	cfg := testConfig(t)
+	db := newStore(t, cfg)
+	ctx := context.Background()
+
+	crawl := seedCrawl(t, db, 100)
+	_, err := db.TransitionCrawl(ctx, crawl.ID, []models.CrawlStatus{models.CrawlQueued}, models.CrawlRunning, "")
+	require.NoError(t, err)
+
+	urlID, _, err := db.UpsertURL(ctx, &models.URL{
+		CrawlID: crawl.ID, URL: "https://example.com/orphan", NormalizedURL: "https://example.com/orphan",
+		Domain: "example.com", Status: models.URLPending, Depth: 1,
+	})
+	require.NoError(t, err)
+
+	reclaimed, err := db.ReclaimStalledURLs(ctx, time.Minute, 1000)
+	require.NoError(t, err)
+	for _, r := range reclaimed {
+		assert.NotEqual(t, urlID, r.ID, "a crawl that is still making progress must be left alone")
+	}
+
+	time.Sleep(1100 * time.Millisecond)
+	reclaimed, err = db.ReclaimStalledURLs(ctx, time.Second, 1000)
+	require.NoError(t, err)
+
+	var found bool
+	for _, r := range reclaimed {
+		if r.ID == urlID {
+			found = true
+			assert.Equal(t, models.URLPending, r.Status)
+			assert.Equal(t, 2, r.MaxDepth, "crawl limits travel with the republished job")
+		}
+	}
+	assert.True(t, found, "an orphaned pending url of a stalled crawl must be republished")
+
+	reclaimed, err = db.ReclaimStalledURLs(ctx, time.Second, 1000)
+	require.NoError(t, err)
+	for _, r := range reclaimed {
+		assert.NotEqual(t, urlID, r.ID, "a just-republished url is not republished again immediately")
+	}
 }
 
 func TestPostgresWorkerHeartbeats(t *testing.T) {
@@ -349,25 +458,6 @@ func TestRedisReleaseReturnsBudget(t *testing.T) {
 	result, err = redis.ClaimURL(ctx, crawlID, url, 10)
 	require.NoError(t, err)
 	assert.Equal(t, cache.ClaimGranted, result, "the URL is claimable again after release")
-}
-
-func TestRedisInFlightCounter(t *testing.T) {
-	cfg := testConfig(t)
-	redis := newCache(t, cfg)
-	ctx := context.Background()
-
-	crawlID := uuid.NewString()
-	_, err := redis.AddInFlight(ctx, crawlID, 3)
-	require.NoError(t, err)
-
-	for i := 0; i < 3; i++ {
-		_, err := redis.AddInFlight(ctx, crawlID, -1)
-		require.NoError(t, err)
-	}
-
-	n, err := redis.InFlight(ctx, crawlID)
-	require.NoError(t, err)
-	assert.Equal(t, int64(0), n, "the scheduler completes a crawl when this reaches zero")
 }
 
 func TestRedisCancellationFlag(t *testing.T) {

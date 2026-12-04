@@ -125,10 +125,9 @@ func DedupKey(crawlID, normalizedURL string) string {
 	return "dedup:" + crawlID + ":" + hex.EncodeToString(sum[:16])
 }
 
-func budgetKey(crawlID string) string   { return "budget:" + crawlID }
-func inflightKey(crawlID string) string { return "inflight:" + crawlID }
-func cancelKey(crawlID string) string   { return "cancelled:" + crawlID }
-func robotsKey(origin string) string    { return "robots:" + origin }
+func budgetKey(crawlID string) string { return "budget:" + crawlID }
+func cancelKey(crawlID string) string { return "cancelled:" + crawlID }
+func robotsKey(origin string) string  { return "robots:" + origin }
 
 // ClaimURL atomically deduplicates a URL and reserves one page of the crawl
 // budget. Only the first caller for a given normalized URL receives
@@ -170,30 +169,6 @@ func (c *Client) PagesReserved(ctx context.Context, crawlID string) (int64, erro
 	}
 	if err != nil {
 		return 0, fmt.Errorf("read page budget: %w", err)
-	}
-	return n, nil
-}
-
-// AddInFlight adjusts the number of outstanding crawl jobs and returns the new
-// value. The scheduler uses it to detect that a crawl has drained.
-func (c *Client) AddInFlight(ctx context.Context, crawlID string, delta int64) (int64, error) {
-	pipe := c.rdb.TxPipeline()
-	incr := pipe.IncrBy(ctx, inflightKey(crawlID), delta)
-	pipe.Expire(ctx, inflightKey(crawlID), c.dedupTTL)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return 0, fmt.Errorf("update in-flight counter: %w", err)
-	}
-	return incr.Val(), nil
-}
-
-// InFlight reads the number of outstanding jobs for a crawl.
-func (c *Client) InFlight(ctx context.Context, crawlID string) (int64, error) {
-	n, err := c.rdb.Get(ctx, inflightKey(crawlID)).Int64()
-	if errors.Is(err, redis.Nil) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("read in-flight counter: %w", err)
 	}
 	return n, nil
 }

@@ -197,8 +197,7 @@ func (w *Worker) process(ctx context.Context, job models.CrawlURLMessage, log *s
 	}
 	if cancelled {
 		log.Info("skipping url, crawl cancelled")
-		metrics.PagesSkippedTotal.WithLabelValues("cancelled").Inc()
-		return w.finishURL(ctx, job, models.OutcomeSkipped, 0, "", "", "crawl cancelled", 0)
+		return w.skipURL(ctx, job, "cancelled", "crawl cancelled")
 	}
 
 	// Kafka has no delayed delivery, so backoff is honoured here: short waits
@@ -217,21 +216,17 @@ func (w *Worker) process(ctx context.Context, job models.CrawlURLMessage, log *s
 	parsed, err := urlutil.Parse(job.URL)
 	if err != nil {
 		log.Warn("invalid url discarded", slog.String("error", err.Error()))
-		metrics.PagesSkippedTotal.WithLabelValues("invalid_url").Inc()
-		return w.finishURL(ctx, job, models.OutcomeSkipped, 0, "", "", err.Error(), 0)
+		return w.skipURL(ctx, job, "invalid_url", err.Error())
 	}
 	if err := urlutil.Validate(parsed, w.cfg.Crawler.AllowPrivateHosts); err != nil {
 		log.Warn("url rejected by safety policy", slog.String("error", err.Error()))
-		metrics.PagesSkippedTotal.WithLabelValues("blocked").Inc()
-		return w.finishURL(ctx, job, models.OutcomeSkipped, 0, "", "", err.Error(), 0)
+		return w.skipURL(ctx, job, "blocked", err.Error())
 	}
 	if job.Depth > effectiveMaxDepth(job, w.cfg) {
-		metrics.PagesSkippedTotal.WithLabelValues("max_depth").Inc()
-		return w.finishURL(ctx, job, models.OutcomeSkipped, 0, "", "", "beyond max depth", 0)
+		return w.skipURL(ctx, job, "max_depth", "beyond max depth")
 	}
 	if !urlutil.DomainAllowed(parsed.Domain, job.AllowedDomains) {
-		metrics.PagesSkippedTotal.WithLabelValues("domain_not_allowed").Inc()
-		return w.finishURL(ctx, job, models.OutcomeSkipped, 0, "", "", "domain not allowed", 0)
+		return w.skipURL(ctx, job, "domain_not_allowed", "domain not allowed")
 	}
 
 	urlID, _, err := w.store.UpsertURL(ctx, &models.URL{
@@ -246,8 +241,17 @@ func (w *Worker) process(ctx context.Context, job models.CrawlURLMessage, log *s
 	if err != nil {
 		return err
 	}
-	if err := w.store.MarkURLCrawling(ctx, urlID, w.id); err != nil {
+	// Kafka delivers at least once, and the reconciler may republish a URL it
+	// believes was lost, so the same URL can arrive more than once. Only the
+	// delivery that wins the pending -> crawling transition does the work.
+	claimed, err := w.store.ClaimURLForCrawl(ctx, urlID, w.id)
+	if err != nil {
 		return err
+	}
+	if !claimed {
+		log.Debug("duplicate delivery, url already claimed or finished")
+		metrics.PagesSkippedTotal.WithLabelValues("duplicate").Inc()
+		return nil
 	}
 
 	if w.cfg.Crawler.RespectRobots {
@@ -269,7 +273,11 @@ func (w *Worker) process(ctx context.Context, job models.CrawlURLMessage, log *s
 				return err
 			}
 			if !ok {
+				// Release the claim before requeueing. Leaving the row in
+				// 'crawling' would let the stale-job reconciler republish a
+				// second copy while this one is still queued.
 				metrics.RateLimitRequeues.Inc()
+				_ = w.store.MarkURLOutcome(ctx, urlID, models.URLPending, 0, job.Attempt, "crawl-delay rate limited")
 				return w.requeue(ctx, job, job.Attempt)
 			}
 		}
@@ -323,12 +331,16 @@ func (w *Worker) process(ctx context.Context, job models.CrawlURLMessage, log *s
 	if err != nil {
 		return err
 	}
-	if err := w.store.MarkURLCrawled(ctx, urlID, resp.StatusCode, resp.ContentType); err != nil {
-		return err
-	}
 
+	// Children must be persisted as 'pending' before the parent leaves
+	// 'crawling'. Completion is decided purely from PostgreSQL ("no pending or
+	// crawling rows"), so this ordering guarantees there is never a moment where
+	// the crawl looks drained while it still has work to discover.
 	discovered, err := w.enqueueLinks(ctx, job, parsed, doc, log)
 	if err != nil {
+		return err
+	}
+	if err := w.store.MarkURLCrawled(ctx, urlID, resp.StatusCode, resp.ContentType); err != nil {
 		return err
 	}
 
@@ -496,19 +508,15 @@ func (w *Worker) enqueueLinks(ctx context.Context, job models.CrawlURLMessage, p
 	return w.publishClaimed(ctx, crawlID, keys, payloads, claimed)
 }
 
-// publishClaimed increments the in-flight counter before publishing so the
-// scheduler can never observe a crawl as drained while children are in flight.
+// publishClaimed publishes the claimed children. Their rows already exist as
+// 'pending', so even if this publish is lost the reconciler can recover them.
 func (w *Worker) publishClaimed(ctx context.Context, crawlID string, keys []string, payloads []any, claimed []string) (int, error) {
 	if len(payloads) == 0 {
 		return 0, nil
 	}
-	if _, err := w.cache.AddInFlight(ctx, crawlID, int64(len(payloads))); err != nil {
-		return 0, err
-	}
 	if err := w.producer.PublishBatch(ctx, w.cfg.Kafka.CrawlURLsTopic, keys, payloads); err != nil {
-		// Roll back so a Kafka-level retry of this message re-discovers the
-		// same links instead of losing them.
-		_, _ = w.cache.AddInFlight(ctx, crawlID, -int64(len(payloads)))
+		// Release the claims so a Kafka-level retry of this message
+		// re-discovers the same links instead of losing them.
 		for _, u := range claimed {
 			_ = w.cache.ReleaseURL(ctx, crawlID, u)
 		}
@@ -531,8 +539,19 @@ func (w *Worker) publishURL(ctx context.Context, job models.CrawlURLMessage) err
 	return w.producer.Publish(ctx, w.cfg.Kafka.CrawlURLsTopic, job.NormalizedURL, job)
 }
 
-// finishURL records a terminal outcome: it releases the in-flight slot and
-// tells the scheduler what happened.
+// skipURL records that a URL will not be crawled. The row is marked 'skipped'
+// in PostgreSQL so it cannot hold the crawl open as a 'pending' leftover.
+func (w *Worker) skipURL(ctx context.Context, job models.CrawlURLMessage, metricReason, reason string) error {
+	metrics.PagesSkippedTotal.WithLabelValues(metricReason).Inc()
+	if err := w.store.MarkURLSkippedByKey(ctx, job.CrawlID, job.NormalizedURL, reason); err != nil {
+		return err
+	}
+	return w.finishURL(ctx, job, models.OutcomeSkipped, 0, "", "", reason, 0)
+}
+
+// finishURL tells the scheduler that a URL reached a terminal state, which
+// prompts it to check whether the crawl is complete. The durable outcome has
+// already been written to PostgreSQL by the caller.
 func (w *Worker) finishURL(
 	ctx context.Context,
 	job models.CrawlURLMessage,
@@ -541,9 +560,6 @@ func (w *Worker) finishURL(
 	contentType, contentHash, errMsg string,
 	discovered int,
 ) error {
-	if _, err := w.cache.AddInFlight(ctx, job.CrawlID.String(), -1); err != nil {
-		return err
-	}
 	return w.producer.Publish(ctx, w.cfg.Kafka.ResultsTopic, job.CrawlID.String(), models.CrawlResultMessage{
 		CrawlID:       job.CrawlID,
 		URL:           job.URL,

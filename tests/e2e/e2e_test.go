@@ -15,7 +15,6 @@ package e2e
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -186,7 +185,7 @@ func TestEndToEndCrawlIndexSearch(t *testing.T) {
 		assert.Equal(t, 200, p.HTTPStatus)
 	}
 
-	for _, suffix := range []string{"/about", "/products", "/product-a", "/product-b"} {
+	for _, suffix := range []string{"/about.html", "/products.html", "/product-a.html", "/product-b.html"} {
 		found := false
 		for u := range urls {
 			if strings.HasSuffix(u, suffix) {

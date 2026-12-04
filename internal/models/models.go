@@ -204,8 +204,6 @@ type CrawlResultMessage struct {
 	Error         string        `json:"error,omitempty"`
 	// Discovered is the number of new URLs enqueued from this page.
 	Discovered int `json:"discovered"`
-	// InFlightDelta lets the scheduler track outstanding work: +N when URLs are
-	// enqueued, -1 when a URL reaches a terminal state.
 	WorkerID  string        `json:"worker_id,omitempty"`
 	Duration  time.Duration `json:"duration_ns,omitempty"`
 	CreatedAt time.Time     `json:"created_at"`

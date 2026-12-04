@@ -66,6 +66,9 @@ var (
 	RobotsBlockedTotal  = newSimpleCounter("robots_blocked_total", "URLs skipped because robots.txt disallows them.")
 	RetriesTotal        = newSimpleCounter("crawl_retries_total", "Crawl attempts scheduled for retry.")
 	DeadLetterTotal     = newSimpleCounter("crawl_dead_letter_total", "URLs sent to the dead-letter topic.")
+	// StalledURLsReclaimedTotal counts pending URLs republished because their
+	// crawl stopped making progress, i.e. their Kafka message was lost.
+	StalledURLsReclaimedTotal = newSimpleCounter("stalled_urls_reclaimed_total", "Pending URLs republished after their crawl stalled.")
 )
 
 // Kafka metrics.

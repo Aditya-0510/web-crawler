@@ -173,8 +173,8 @@ also owns schema migrations (guarded by a PostgreSQL advisory lock).
 **Scheduler** (`cmd/scheduler`) — Owns the crawl state machine. Consumes
 `crawl-jobs` to start and cancel crawls, consumes `crawl-results` to keep
 statistics current, and runs a reconciler every 5s that recomputes counters,
-completes drained crawls, republishes jobs abandoned by dead workers, and ages
-out stale worker heartbeats.
+completes drained crawls, republishes jobs abandoned by dead workers and URLs of
+stalled crawls whose messages were lost, and ages out stale worker heartbeats.
 
 **Crawler workers** (`cmd/crawler-worker`) — The scalable tier. Each process runs
 `CRAWLER_CONCURRENCY` independent Kafka readers in the shared
@@ -182,7 +182,7 @@ out stale worker heartbeats.
 rate limit, fetch, extract, persist, publish links and indexing work. Heartbeats
 to PostgreSQL every 10s.
 
-**Redis** — Atomic URL claims, per-crawl page budget, in-flight job counter,
+**Redis** — Atomic URL claims, per-crawl page budget,
 cancellation flags, per-domain token buckets, robots.txt cache.
 
 **PostgreSQL** — `crawls`, `urls`, `pages`, `workers`. The durable source of
@@ -918,14 +918,34 @@ ones are republished. After `CRAWLER_MAX_RETRIES` the URL is written to
 `crawl-dead-letter` and marked `dead_letter` in PostgreSQL.
 
 **How worker failures are handled.**
-Workers heartbeat to PostgreSQL every 10s. A URL is marked `crawling` before the
-fetch, so if a worker dies mid-job the row stays in that state. The scheduler's
-reconciler finds URLs stuck in `crawling` for more than two minutes, resets them
-to `pending` and republishes them — recovery is driven by durable state, not by
-anything held in a worker's memory. Kafka offsets are only committed after a
-message has been fully handled, so an abrupt exit replays rather than drops.
-Workers with a stale heartbeat are marked `stale` and drop out of
-`active_workers`.
+Workers heartbeat to PostgreSQL every 10s. Before fetching, a worker claims the
+URL with a conditional `pending → crawling` update, so if it dies mid-job the
+row stays in `crawling`. The scheduler's reconciler finds URLs stuck in
+`crawling` for more than two minutes, resets them to `pending` and republishes
+them. Recovery is driven by durable state, not by anything held in a worker's
+memory. Kafka offsets are not committed until a message has been handled, so an
+abrupt exit replays rather than drops. Workers with a stale heartbeat are
+marked `stale` and drop out of `active_workers`.
+
+**How lost messages are recovered.**
+A consumer retries a failing handler three times, then commits the offset
+anyway so one poison message cannot stall a partition. During an
+infrastructure outage that can drop a URL whose row is already `pending` in
+PostgreSQL. The same happens if a publish fails after its row was written. The
+reconciler therefore watches for *stalled* crawls: a running crawl in which no
+URL has changed state for two minutes (or twice `CRAWLER_RETRY_MAX_DELAY`,
+whichever is longer) cannot be waiting on anything, so its remaining `pending`
+URLs are republished. A bare `pending` row is not treated as lost on its own,
+because its message may just be queued behind a backlog.
+
+**Why duplicate deliveries are harmless.**
+Recovery can republish a URL whose original message is still queued, and Kafka
+can redeliver after a crash. Workers therefore only crawl a URL if they win the
+conditional `pending → crawling` claim (a worker may re-claim a URL it already
+holds, so a handler retry is not mistaken for a duplicate). Any other delivery
+of a URL that is in flight or finished is dropped. Requeues for rate limiting,
+including robots.txt `Crawl-delay`, put the row back to `pending` first, so the
+reconciler never mistakes a requeued URL for an abandoned one.
 
 **Why separate the crawler and the indexer?**
 They have different failure modes and different throughput. If OpenSearch is
@@ -947,11 +967,16 @@ from messages so duplicates cannot inflate them. Content hashes prevent
 re-indexing unchanged pages entirely.
 
 **How a crawl knows it is finished.**
-Two conditions must both hold: the Redis in-flight counter for the crawl is
-zero, and PostgreSQL has no `pending` or `crawling` URLs. The counter is
-incremented *before* children are published and decremented *after* a URL
-reaches a terminal state, which closes the window where children exist in Kafka
-but not yet in the database.
+When PostgreSQL has no `pending` or `crawling` URLs for it. That single
+condition is sufficient because of two ordering rules. Every URL row is written
+as `pending` *before* its Kafka message is published, and a worker persists a
+page's children *before* marking the page itself `crawled`. Outstanding work is
+therefore always visible in the database, and duplicate or lost messages cannot
+corrupt the check the way a separately maintained counter could. The check is
+an `EXISTS` probe on the `(crawl_id, status)` index, so its cost does not grow
+with crawl size. The full per-status count runs once, when the crawl finishes,
+and dashboard counters are refreshed by the reconciler rather than on every
+result message.
 
 **Why the API owns migrations.**
 One service applying migrations under a PostgreSQL advisory lock avoids a race

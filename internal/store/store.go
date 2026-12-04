@@ -273,15 +273,42 @@ func (s *Store) UpsertURL(ctx context.Context, u *models.URL) (id int64, inserte
 	return id, inserted, nil
 }
 
-// MarkURLCrawling flags a URL as in progress so the stale-job reconciler can
-// find it again if the owning worker dies.
-func (s *Store) MarkURLCrawling(ctx context.Context, id int64, workerID string) error {
+// ClaimURLForCrawl moves a URL from 'pending' to 'crawling' and records the
+// owning worker. It reports false when the URL is not claimable: it was
+// already crawled, reached another terminal state, or is being crawled by a
+// different worker. That makes duplicate Kafka deliveries (redelivery after a
+// crash, or a job republished by the reconciler) safe to drop.
+//
+// A worker may re-claim a URL it already holds, so a handler retry of the same
+// message is not mistaken for a duplicate.
+func (s *Store) ClaimURLForCrawl(ctx context.Context, id int64, workerID string) (bool, error) {
 	ctx, cancel := s.ctx(ctx)
 	defer cancel()
-	_, err := s.pool.Exec(ctx,
-		`UPDATE urls SET status='crawling', worker_id=$2, updated_at=now() WHERE id=$1`, id, workerID)
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE urls SET status='crawling', worker_id=$2, updated_at=now()
+		WHERE id=$1
+		  AND (status='pending' OR (status='crawling' AND worker_id=$2))`, id, workerID)
 	if err != nil {
-		return fmt.Errorf("mark url crawling: %w", err)
+		return false, fmt.Errorf("claim url for crawl: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// MarkURLSkippedByKey records that a URL will not be crawled, addressed by its
+// natural key because the caller may not have the row id. Only non-terminal
+// rows are touched, so it never overwrites a real outcome.
+func (s *Store) MarkURLSkippedByKey(ctx context.Context, crawlID uuid.UUID, normalizedURL, reason string) error {
+	ctx, cancel := s.ctx(ctx)
+	defer cancel()
+	if len(reason) > 1000 {
+		reason = reason[:1000]
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE urls SET status='skipped', last_error=$3, updated_at=now()
+		WHERE crawl_id=$1 AND normalized_url=$2 AND status IN ('pending','crawling')`,
+		crawlID, normalizedURL, reason)
+	if err != nil {
+		return fmt.Errorf("mark url skipped: %w", err)
 	}
 	return nil
 }
@@ -367,6 +394,23 @@ func (s *Store) CountURLsByStatus(ctx context.Context, crawlID uuid.UUID) (map[m
 	return out, rows.Err()
 }
 
+// HasActiveURLs reports whether any URL of the crawl is still 'pending' or
+// 'crawling'. It is an index probe on (crawl_id, status), so it stays cheap no
+// matter how large the crawl is, unlike a full count.
+func (s *Store) HasActiveURLs(ctx context.Context, crawlID uuid.UUID) (bool, error) {
+	ctx, cancel := s.ctx(ctx)
+	defer cancel()
+	var active bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM urls WHERE crawl_id=$1 AND status IN ('pending','crawling')
+		)`, crawlID).Scan(&active)
+	if err != nil {
+		return false, fmt.Errorf("check active urls: %w", err)
+	}
+	return active, nil
+}
+
 // StaleURL is a job whose owning worker disappeared mid-flight.
 type StaleURL struct {
 	models.URL
@@ -408,13 +452,68 @@ func (s *Store) ReclaimStaleURLs(ctx context.Context, olderThan time.Duration, l
 	if err != nil {
 		return nil, fmt.Errorf("reclaim stale urls: %w", err)
 	}
+	return scanStaleURLs(rows)
+}
+
+// ReclaimStalledURLs recovers 'pending' URLs whose Kafka message was lost, for
+// example because a consumer gave up on it during an infrastructure outage, or
+// because publishing failed after the row was written.
+//
+// A pending row alone is not proof of loss: its message may simply be queued
+// behind a backlog. The signal used is that the whole crawl has stopped moving,
+// so no URL of a running crawl has changed state for idleFor. In that state
+// every remaining pending row is orphaned, so each one is touched (which also
+// keeps it from being picked again until the crawl stalls once more) and
+// returned for republishing. A republished duplicate is harmless because
+// workers only crawl URLs they can claim with ClaimURLForCrawl.
+func (s *Store) ReclaimStalledURLs(ctx context.Context, idleFor time.Duration, limit int) ([]StaleURL, error) {
+	ctx, cancel := s.ctx(ctx)
+	defer cancel()
+
+	rows, err := s.pool.Query(ctx, `
+		WITH stalled AS (
+			SELECT c.id
+			FROM crawls c
+			WHERE c.status = 'running'
+			  AND NOT EXISTS (
+				SELECT 1 FROM urls u
+				WHERE u.crawl_id = c.id
+				  AND u.updated_at >= now() - make_interval(secs => $1)
+			  )
+		), orphaned AS (
+			SELECT u.id
+			FROM urls u
+			WHERE u.crawl_id IN (SELECT id FROM stalled)
+			  AND u.status = 'pending'
+			ORDER BY u.id
+			LIMIT $2
+			FOR UPDATE OF u SKIP LOCKED
+		), touched AS (
+			UPDATE urls u
+			SET updated_at = now()
+			WHERE u.id IN (SELECT id FROM orphaned)
+			RETURNING u.id, u.crawl_id, u.url, u.normalized_url, u.domain, u.parent_url,
+			          u.status, u.depth, u.retry_count
+		)
+		SELECT t.id, t.crawl_id, t.url, t.normalized_url, t.domain, t.parent_url,
+		       t.status, t.depth, t.retry_count, c.max_depth, c.max_pages, c.allowed_domains
+		FROM touched t
+		JOIN crawls c ON c.id = t.crawl_id`,
+		idleFor.Seconds(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("reclaim stalled urls: %w", err)
+	}
+	return scanStaleURLs(rows)
+}
+
+func scanStaleURLs(rows pgx.Rows) ([]StaleURL, error) {
 	defer rows.Close()
 
 	var out []StaleURL
 	for rows.Next() {
 		var s StaleURL
 		var status string
-		if err := rows.Scan(&s.ID, &s.CrawlID, &s.URL, &s.NormalizedURL, &s.Domain, &s.ParentURL,
+		if err := rows.Scan(&s.ID, &s.CrawlID, &s.URL.URL, &s.NormalizedURL, &s.Domain, &s.ParentURL,
 			&status, &s.Depth, &s.RetryCount, &s.MaxDepth, &s.MaxPages, &s.AllowedDomains); err != nil {
 			return nil, fmt.Errorf("scan stale url: %w", err)
 		}

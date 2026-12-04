@@ -33,6 +33,10 @@ const (
 	// it is marked stale.
 	workerStaleAfter  = 45 * time.Second
 	staleReclaimLimit = 200
+	// stalledCrawlTimeout is how long a running crawl may go without any URL
+	// changing state before its remaining 'pending' URLs are treated as lost.
+	stalledCrawlTimeout = 2 * time.Minute
+	stalledReclaimLimit = 1000
 )
 
 // Scheduler consumes crawl-jobs and crawl-results and runs the reconciler.
@@ -138,19 +142,12 @@ func (s *Scheduler) startCrawl(ctx context.Context, job models.CrawlJobMessage, 
 		}
 		return err
 	}
-	// Re-delivery of a start command must not restart a finished crawl.
-	if crawl.Status != models.CrawlQueued {
-		log.Info("crawl already started", slog.String("status", string(crawl.Status)))
-		return nil
-	}
-
-	moved, err := s.store.TransitionCrawl(ctx, job.CrawlID,
-		[]models.CrawlStatus{models.CrawlQueued}, models.CrawlRunning, "")
-	if err != nil {
-		return err
-	}
-	if !moved {
-		log.Info("crawl start lost the race, another scheduler owns it")
+	// Re-delivery of a start command must not restart a finished crawl. A
+	// running crawl is still processed: that is a retry of a start whose seed
+	// publish failed, and republishing the seeds is safe because workers drop
+	// duplicate deliveries.
+	if crawl.Status != models.CrawlQueued && crawl.Status != models.CrawlRunning {
+		log.Info("crawl already finished, ignoring start command", slog.String("status", string(crawl.Status)))
 		return nil
 	}
 
@@ -158,9 +155,11 @@ func (s *Scheduler) startCrawl(ctx context.Context, job models.CrawlJobMessage, 
 	var (
 		keys     []string
 		payloads []any
-		claimed  []string
 	)
 
+	// Seeds are persisted as 'pending' before the crawl becomes 'running', so a
+	// running crawl always has rows that the completion check and the
+	// reconciler can see, even if the publish below is lost.
 	for _, seed := range crawl.SeedURLs {
 		parsed, err := urlutil.Parse(seed)
 		if err != nil {
@@ -171,7 +170,9 @@ func (s *Scheduler) startCrawl(ctx context.Context, job models.CrawlJobMessage, 
 		if err != nil {
 			return err
 		}
-		if result != cache.ClaimGranted {
+		// ClaimDuplicate means an earlier attempt of this same start already
+		// claimed the seed, so it is still published.
+		if result == cache.ClaimBudgetExhausted {
 			continue
 		}
 		if _, _, err := s.store.UpsertURL(ctx, &models.URL{
@@ -182,10 +183,8 @@ func (s *Scheduler) startCrawl(ctx context.Context, job models.CrawlJobMessage, 
 			Status:        models.URLPending,
 			Depth:         0,
 		}); err != nil {
-			_ = s.cache.ReleaseURL(ctx, crawlID, parsed.Normalized)
 			return err
 		}
-		claimed = append(claimed, parsed.Normalized)
 		keys = append(keys, parsed.Normalized)
 		payloads = append(payloads, models.CrawlURLMessage{
 			CrawlID:        job.CrawlID,
@@ -202,20 +201,31 @@ func (s *Scheduler) startCrawl(ctx context.Context, job models.CrawlJobMessage, 
 
 	if len(payloads) == 0 {
 		log.Warn("crawl has no usable seed urls, marking failed")
-		_, err := s.store.TransitionCrawl(ctx, job.CrawlID,
-			[]models.CrawlStatus{models.CrawlRunning}, models.CrawlFailed, "no valid seed urls")
-		metrics.CrawlsCompletedTotal.WithLabelValues(string(models.CrawlFailed)).Inc()
+		moved, err := s.store.TransitionCrawl(ctx, job.CrawlID,
+			[]models.CrawlStatus{models.CrawlQueued, models.CrawlRunning}, models.CrawlFailed, "no valid seed urls")
+		if moved {
+			metrics.CrawlsCompletedTotal.WithLabelValues(string(models.CrawlFailed)).Inc()
+		}
 		return err
 	}
 
-	if _, err := s.cache.AddInFlight(ctx, crawlID, int64(len(payloads))); err != nil {
-		return err
-	}
-	if err := s.producer.PublishBatch(ctx, s.cfg.Kafka.CrawlURLsTopic, keys, payloads); err != nil {
-		_, _ = s.cache.AddInFlight(ctx, crawlID, -int64(len(payloads)))
-		for _, u := range claimed {
-			_ = s.cache.ReleaseURL(ctx, crawlID, u)
+	if crawl.Status == models.CrawlQueued {
+		moved, err := s.store.TransitionCrawl(ctx, job.CrawlID,
+			[]models.CrawlStatus{models.CrawlQueued}, models.CrawlRunning, "")
+		if err != nil {
+			return err
 		}
+		if !moved {
+			// Cancelled in the meantime, or another scheduler replica won.
+			log.Info("crawl start lost the race, not publishing seeds")
+			return nil
+		}
+	}
+
+	// If this fails the handler is retried and the seeds are republished. If
+	// every retry fails, the seed rows are still 'pending' in PostgreSQL and the
+	// reconciler republishes them once the crawl is seen to be stalled.
+	if err := s.producer.PublishBatch(ctx, s.cfg.Kafka.CrawlURLsTopic, keys, payloads); err != nil {
 		return err
 	}
 
@@ -260,17 +270,18 @@ func (s *Scheduler) handleResult(ctx context.Context, msg kafkago.Message) error
 		slog.String("outcome", string(result.Outcome)),
 		slog.Int("discovered", result.Discovered))
 
-	// Counters are derived from PostgreSQL rather than accumulated from these
-	// messages, so duplicate delivery cannot inflate them.
-	if err := s.store.RecomputeCrawlCounters(ctx, result.CrawlID); err != nil {
-		return err
-	}
+	// Counters are not recomputed here: that is a full count over the crawl's
+	// URLs, and doing it per result makes a crawl quadratic in its size. The
+	// reconciler refreshes them every few seconds, and the completion check
+	// below is an index probe.
 	return s.evaluateCompletion(ctx, result.CrawlID)
 }
 
-// evaluateCompletion finishes a crawl once no work is in flight and no URL is
-// pending. Both conditions are required: the in-flight counter closes the
-// window where children have been published but not yet persisted.
+// evaluateCompletion finishes a crawl once PostgreSQL has no 'pending' or
+// 'crawling' URL for it. That condition alone is sufficient because every URL
+// row is written as 'pending' before its Kafka message is published, and a
+// worker persists a page's children before marking the page itself crawled,
+// so there is never a moment where outstanding work is invisible to this query.
 func (s *Scheduler) evaluateCompletion(ctx context.Context, crawlID uuid.UUID) error {
 	crawl, err := s.store.GetCrawl(ctx, crawlID)
 	if err != nil {
@@ -283,20 +294,18 @@ func (s *Scheduler) evaluateCompletion(ctx context.Context, crawlID uuid.UUID) e
 		return nil
 	}
 
-	inFlight, err := s.cache.InFlight(ctx, crawlID.String())
+	active, err := s.store.HasActiveURLs(ctx, crawlID)
 	if err != nil {
 		return err
 	}
-	if inFlight > 0 {
+	if active {
 		return nil
 	}
 
+	// The crawl is drained; the full count runs once, not once per page.
 	counts, err := s.store.CountURLsByStatus(ctx, crawlID)
 	if err != nil {
 		return err
-	}
-	if counts[models.URLPending] > 0 || counts[models.URLCrawling] > 0 {
-		return nil
 	}
 
 	next := models.CrawlCompleted
@@ -349,6 +358,9 @@ func (s *Scheduler) reconcile(ctx context.Context) {
 	if err := s.reclaimStaleJobs(ctx); err != nil {
 		s.log.Error("reclaim stale jobs failed", slog.String("error", err.Error()))
 	}
+	if err := s.reclaimStalledCrawls(ctx); err != nil {
+		s.log.Error("reclaim stalled crawls failed", slog.String("error", err.Error()))
+	}
 	if err := s.ageWorkers(ctx); err != nil {
 		s.log.Error("worker ageing failed", slog.String("error", err.Error()))
 	}
@@ -371,18 +383,37 @@ func (s *Scheduler) reconcile(ctx context.Context) {
 }
 
 // reclaimStaleJobs republishes URLs whose owning worker vanished mid-flight.
-// The in-flight counter is intentionally left alone: the job never finished, so
-// its slot is still legitimately reserved.
 func (s *Scheduler) reclaimStaleJobs(ctx context.Context) error {
 	stale, err := s.store.ReclaimStaleURLs(ctx, staleJobTimeout, staleReclaimLimit)
 	if err != nil {
 		return err
 	}
-	if len(stale) == 0 {
-		return nil
-	}
+	return s.republish(ctx, stale, "reclaimed abandoned crawl job")
+}
 
-	for _, u := range stale {
+// reclaimStalledCrawls republishes 'pending' URLs of crawls that have made no
+// progress for a while. Their messages were lost, typically because a consumer
+// gave up on them during an outage, and without this the crawl would stay
+// 'running' forever.
+func (s *Scheduler) reclaimStalledCrawls(ctx context.Context) error {
+	// The idle window must comfortably exceed the longest legitimate gap
+	// between state changes, which is a retry backoff.
+	idle := stalledCrawlTimeout
+	if minIdle := 2 * s.cfg.Crawler.RetryMaxDelay; idle < minIdle {
+		idle = minIdle
+	}
+	orphaned, err := s.store.ReclaimStalledURLs(ctx, idle, stalledReclaimLimit)
+	if err != nil {
+		return err
+	}
+	if len(orphaned) > 0 {
+		metrics.StalledURLsReclaimedTotal.Add(float64(len(orphaned)))
+	}
+	return s.republish(ctx, orphaned, "republished orphaned url of stalled crawl")
+}
+
+func (s *Scheduler) republish(ctx context.Context, urls []store.StaleURL, logMsg string) error {
+	for _, u := range urls {
 		msg := models.CrawlURLMessage{
 			CrawlID:        u.CrawlID,
 			URL:            u.NormalizedURL,
@@ -399,7 +430,7 @@ func (s *Scheduler) reclaimStaleJobs(ctx context.Context) error {
 		if err := s.producer.Publish(ctx, s.cfg.Kafka.CrawlURLsTopic, u.NormalizedURL, msg); err != nil {
 			return err
 		}
-		s.log.Warn("reclaimed abandoned crawl job",
+		s.log.Warn(logMsg,
 			slog.String("crawl_id", u.CrawlID.String()),
 			slog.String("url", u.NormalizedURL),
 			slog.Int("retry_count", u.RetryCount))
