@@ -49,31 +49,31 @@ func (s CrawlStatus) CanTransitionTo(next CrawlStatus) bool {
 type URLStatus string
 
 const (
-	URLPending   URLStatus = "pending"
-	URLCrawling  URLStatus = "crawling"
-	URLCrawled   URLStatus = "crawled"
-	URLFailed    URLStatus = "failed"
-	URLSkipped   URLStatus = "skipped"
+	URLPending    URLStatus = "pending"
+	URLCrawling   URLStatus = "crawling"
+	URLCrawled    URLStatus = "crawled"
+	URLFailed     URLStatus = "failed"
+	URLSkipped    URLStatus = "skipped"
 	URLDeadLetter URLStatus = "dead_letter"
 )
 
 // Crawl is a user-submitted crawl job.
 type Crawl struct {
-	ID             uuid.UUID   `json:"id"`
-	Status         CrawlStatus `json:"status"`
-	SeedURLs       []string    `json:"seed_urls"`
-	AllowedDomains []string    `json:"allowed_domains,omitempty"`
-	MaxDepth       int         `json:"max_depth"`
-	MaxPages       int         `json:"max_pages"`
-	PagesDiscovered int        `json:"pages_discovered"`
-	PagesCrawled   int         `json:"pages_crawled"`
-	PagesFailed    int         `json:"pages_failed"`
-	PagesIndexed   int         `json:"pages_indexed"`
-	Error          string      `json:"error,omitempty"`
-	CreatedAt      time.Time   `json:"created_at"`
-	StartedAt      *time.Time  `json:"started_at,omitempty"`
-	CompletedAt    *time.Time  `json:"completed_at,omitempty"`
-	UpdatedAt      time.Time   `json:"updated_at"`
+	ID              uuid.UUID   `json:"id"`
+	Status          CrawlStatus `json:"status"`
+	SeedURLs        []string    `json:"seed_urls"`
+	AllowedDomains  []string    `json:"allowed_domains,omitempty"`
+	MaxDepth        int         `json:"max_depth"`
+	MaxPages        int         `json:"max_pages"`
+	PagesDiscovered int         `json:"pages_discovered"`
+	PagesCrawled    int         `json:"pages_crawled"`
+	PagesFailed     int         `json:"pages_failed"`
+	PagesIndexed    int         `json:"pages_indexed"`
+	Error           string      `json:"error,omitempty"`
+	CreatedAt       time.Time   `json:"created_at"`
+	StartedAt       *time.Time  `json:"started_at,omitempty"`
+	CompletedAt     *time.Time  `json:"completed_at,omitempty"`
+	UpdatedAt       time.Time   `json:"updated_at"`
 }
 
 // URL is a discovered URL belonging to a crawl.
@@ -102,16 +102,16 @@ type Page struct {
 	URL           string     `json:"url"`
 	NormalizedURL string     `json:"normalized_url"`
 	Domain        string     `json:"domain"`
-	Title       string     `json:"title"`
-	Description string     `json:"description"`
-	Headings    []string   `json:"headings"`
-	TextContent string     `json:"text_content"`
-	WordCount   int        `json:"word_count"`
-	HTTPStatus  int        `json:"http_status"`
-	ContentType string     `json:"content_type"`
-	ContentHash string     `json:"content_hash"`
-	CrawledAt   time.Time  `json:"crawled_at"`
-	IndexedAt   *time.Time `json:"indexed_at,omitempty"`
+	Title         string     `json:"title"`
+	Description   string     `json:"description"`
+	Headings      []string   `json:"headings"`
+	TextContent   string     `json:"text_content"`
+	WordCount     int        `json:"word_count"`
+	HTTPStatus    int        `json:"http_status"`
+	ContentType   string     `json:"content_type"`
+	ContentHash   string     `json:"content_hash"`
+	CrawledAt     time.Time  `json:"crawled_at"`
+	IndexedAt     *time.Time `json:"indexed_at,omitempty"`
 }
 
 // WorkerStatus reports liveness of a crawler worker.
@@ -203,10 +203,10 @@ type CrawlResultMessage struct {
 	ContentHash   string        `json:"content_hash,omitempty"`
 	Error         string        `json:"error,omitempty"`
 	// Discovered is the number of new URLs enqueued from this page.
-	Discovered int `json:"discovered"`
-	WorkerID  string        `json:"worker_id,omitempty"`
-	Duration  time.Duration `json:"duration_ns,omitempty"`
-	CreatedAt time.Time     `json:"created_at"`
+	Discovered int           `json:"discovered"`
+	WorkerID   string        `json:"worker_id,omitempty"`
+	Duration   time.Duration `json:"duration_ns,omitempty"`
+	CreatedAt  time.Time     `json:"created_at"`
 }
 
 // IndexPageMessage carries an extracted page to the indexer.

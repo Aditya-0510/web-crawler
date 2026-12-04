@@ -31,6 +31,17 @@ import (
 	"github.com/saditya/distributed-crawler/internal/store"
 )
 
+// infraUnavailable skips the test when a dependency is not running, which
+// keeps `go test` usable without the stack. CI sets INTEGRATION_REQUIRE_INFRA
+// so that a broken stack fails the build instead of silently skipping it.
+func infraUnavailable(t *testing.T, name string, err error) {
+	t.Helper()
+	if os.Getenv("INTEGRATION_REQUIRE_INFRA") != "" {
+		t.Fatalf("%s unavailable: %v", name, err)
+	}
+	t.Skipf("%s unavailable: %v", name, err)
+}
+
 func testLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 // testConfig points at the infrastructure exposed by docker compose on
@@ -62,7 +73,7 @@ func newStore(t *testing.T, cfg *config.Config) *store.Store {
 	require.NoError(t, err)
 	if err := db.Ping(ctx); err != nil {
 		db.Close()
-		t.Skipf("postgres unavailable: %v", err)
+		infraUnavailable(t, "postgres", err)
 	}
 	require.NoError(t, store.Migrate(ctx, db, testLogger()))
 	t.Cleanup(db.Close)
@@ -78,7 +89,7 @@ func newCache(t *testing.T, cfg *config.Config) *cache.Client {
 	defer cancel()
 	if err := c.Ping(ctx); err != nil {
 		_ = c.Close()
-		t.Skipf("redis unavailable: %v", err)
+		infraUnavailable(t, "redis", err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
 	return c
@@ -537,7 +548,7 @@ func TestKafkaProducerConsumerRoundTrip(t *testing.T) {
 	defer cancel()
 
 	if err := messaging.WaitForBrokers(ctx, cfg.Kafka.Brokers, testLogger()); err != nil {
-		t.Skipf("kafka unavailable: %v", err)
+		infraUnavailable(t, "kafka", err)
 	}
 
 	topic := "integration-test-" + uuid.NewString()
@@ -619,7 +630,7 @@ func TestOpenSearchIndexAndSearch(t *testing.T) {
 	defer cancel()
 
 	if err := client.Ping(ctx); err != nil {
-		t.Skipf("opensearch unavailable: %v", err)
+		infraUnavailable(t, "opensearch", err)
 	}
 	require.NoError(t, client.EnsureIndex(ctx))
 

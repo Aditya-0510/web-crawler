@@ -249,9 +249,6 @@ func (s *Store) RecomputeCrawlCounters(ctx context.Context, id uuid.UUID) error 
 // URLs
 // ---------------------------------------------------------------------------
 
-const urlColumns = `id, crawl_id, url, normalized_url, domain, parent_url, status, depth,
-	http_status, content_type, retry_count, last_error, discovered_at, crawled_at`
-
 // UpsertURL records a discovered URL. inserted reports whether this call was
 // the one that created the row, which lets callers count real discoveries even
 // when a Kafka message is delivered twice.

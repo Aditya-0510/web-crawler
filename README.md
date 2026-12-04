@@ -1,5 +1,7 @@
 # Distributed Web Crawler & Search Engine
 
+[![CI](https://github.com/Aditya-0510/web-crawler/actions/workflows/ci.yml/badge.svg)](https://github.com/Aditya-0510/web-crawler/actions/workflows/ci.yml)
+
 A production-style application that crawls the web with a horizontally scalable fleet of
 workers, indexes what it finds, and serves ranked full-text search over the
 result.
@@ -837,7 +839,22 @@ The integration and E2E tests read their endpoints from the environment and
 default to the ports Compose publishes (`localhost:29092` for Kafka,
 `localhost:5432`, `localhost:6379`, `localhost:9200`, `localhost:8080`). Set
 `API_URL` or `TEST_SITE_URL` to point the E2E test somewhere else. Any component
-that is unreachable causes its tests to skip rather than fail.
+that is unreachable causes its tests to skip rather than fail, unless
+`INTEGRATION_REQUIRE_INFRA=1` is set, in which case they fail.
+
+> If another PostgreSQL is already listening on `localhost:5432` (common on
+> Windows), the integration tests reach it instead of the Compose database and
+> fail authentication. Stop that service or point `POSTGRES_URL` elsewhere.
+
+**Continuous integration** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
+runs on every push and pull request:
+
+| Job | What it checks |
+|---|---|
+| Go | `gofmt`, `go vet` (including the tagged suites), build, unit tests with `-race` and coverage |
+| Lint | `golangci-lint` with the standard linters ([`.golangci.yml`](.golangci.yml)) |
+| Web UI | `npm ci`, TypeScript typecheck, production build |
+| Full stack | `docker compose up --build --wait`, then the integration suite (failing, not skipping, if infrastructure is missing) and the end-to-end suite; container logs are dumped on failure |
 
 **Unit tests** (`-race`, no external dependencies): URL normalization and
 idempotency, URL validation and SSRF host rules, domain allow-lists,

@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go – format, vet, unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l $(git ls-files '*.go'))"
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      # The integration and e2e suites sit behind build tags, so plain vet
+      # would never compile them.
+      - name: go vet
+        run: |
+          go vet ./...
+          go vet -tags=integration ./tests/integration/...
+          go vet -tags=e2e ./tests/e2e/...
+
+      - name: Build services
+        run: go build ./...
+
+      - name: Unit tests (race detector)
+        run: go test -race -count=1 -coverprofile=coverage.out ./internal/...
+
+      - name: Coverage summary
+        run: go tool cover -func=coverage.out | tail -n 1
+
+  lint:
+    name: Go – golangci-lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.1.6
+
+  web:
+    name: Web UI – typecheck and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run build
+
+  system:
+    name: Integration and end-to-end (full stack)
+    runs-on: ubuntu-latest
+    needs: [go]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # Builds every service image and waits for all healthchecks, so the tests
+      # start against a ready system rather than racing container start-up.
+      - name: Start the stack
+        run: docker compose up -d --build --wait --wait-timeout 600
+
+      # Infrastructure is reached through the ports published on localhost.
+      - name: Integration tests
+        env:
+          INTEGRATION_REQUIRE_INFRA: "1"
+        run: go test -race -count=1 -tags=integration -timeout 10m -v ./tests/integration/...
+
+      - name: End-to-end tests
+        run: go test -count=1 -tags=e2e -timeout 15m -v ./tests/e2e/...
+
+      - name: Container status and logs
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color --tail=300
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v --remove-orphans

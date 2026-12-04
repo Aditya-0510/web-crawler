@@ -289,8 +289,8 @@ func BuildQuery(q Query) map[string]any {
 	}
 
 	body := map[string]any{
-		"from": q.From,
-		"size": q.Size,
+		"from":             q.From,
+		"size":             q.Size,
 		"track_total_hits": true,
 		"query": map[string]any{
 			"bool": map[string]any{

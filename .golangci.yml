@@ -1,0 +1,15 @@
+version: "2"
+
+run:
+  timeout: 5m
+  build-tags:
+    - integration
+    - e2e
+
+linters:
+  default: standard
+  exclusions:
+    presets:
+      # Ignores unchecked errors from Close and similar cleanup calls, which
+      # are idiomatic in deferred statements.
+      - std-error-handling
